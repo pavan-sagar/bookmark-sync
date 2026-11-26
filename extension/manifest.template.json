@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "BookmarkSync Bridge",
+  "version": "1.0.0",
+  "description": "Applies BookmarkSync changes through Chrome's bookmarks API so Chrome Sync keeps them.",
+  "permissions": ["bookmarks", "nativeMessaging", "alarms"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "BookmarkSync Bridge" },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "key": "__BOOKMARKSYNC_KEY__"
+}
