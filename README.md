@@ -12,7 +12,6 @@
 Add a bookmark in any browser and it appears in the others. Delete it and it
 disappears from all of them. Folders, titles, and moves follow too.
 
-![BookmarkSync status window](docs/screenshot-synced.png)
 
 ## Why this app is needed
 
@@ -43,11 +42,6 @@ bookmarks API so Google Sync stays consistent, including deletions.
   recent activity.
 - **No account, no cloud** — everything happens locally on your Mac.
 
-## Screenshots
-
-| In sync | Browser open |
-| --- | --- |
-| ![In sync](docs/screenshot-synced.png) | ![Waiting for Chrome](docs/screenshot-waiting.png) |
 
 ## Install
 
