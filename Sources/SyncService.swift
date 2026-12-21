@@ -5,6 +5,7 @@ struct SyncOutcome {
     var reason = ""
     var safariCount = 0
     var chromeCount = 0
+    var braveCount = 0
     var added = 0
     var removed = 0
     var updated = 0
@@ -21,10 +22,8 @@ struct SyncOutcome {
         pending.values.contains { $0 > 0 }
     }
 
-    var pendingSide: Side? {
-        if let count = pending[.safari], count > 0 { return .safari }
-        if let count = pending[.chrome], count > 0 { return .chrome }
-        return nil
+    var pendingSides: [Side] {
+        Side.allCases.filter { (pending[$0] ?? 0) > 0 }
     }
 }
 
@@ -38,12 +37,16 @@ enum ChromeSource {
 final class SyncService {
     private let stateStore = StateStore()
     private var state: State
-    private var pendingConfirmation: (merge: MergeResult, written: Set<Side>)?
+    private var pendingConfirmation: (merge: MergeResult, written: Set<Side>, newSides: Set<Side>)?
     private let serial = DispatchQueue(label: "com.pavansagar.bookmarksync.service")
 
     init() {
         Paths.ensureDirectories()
         state = stateStore.load()
+        if state.initializedSides == nil {
+            // Older state files only ever synced Safari and Chrome.
+            state.initializedSides = state.items.isEmpty && state.lastSync == nil ? [] : [.safari, .chrome]
+        }
     }
 
     var currentState: State { serial.sync { state } }
@@ -71,6 +74,9 @@ final class SyncService {
             var written = pending.written
             written.insert(.chrome)
             let changed = advanceState(&state.items, merge: pending.merge, written: written, failed: failedKeys)
+            if pending.newSides.contains(.chrome) {
+                state.initializedSides?.insert(.chrome)
+            }
             state.lastSync = Date()
             if changed { state.lastChange = Date() }
             stateStore.save(state)
@@ -95,7 +101,11 @@ final class SyncService {
                 out.at = status.lastSync
                 out.safariCount = status.safariCount
                 out.chromeCount = status.chromeCount
+                out.braveCount = status.braveCount ?? 0
                 if status.pendingSafari > 0 { out.pending[.safari] = status.pendingSafari }
+                if let pendingBrave = status.pendingBrave, pendingBrave > 0 {
+                    out.pending[.brave] = pendingBrave
+                }
                 out.error = status.error
             }
             Log.shared.write("[sync] \(reason) skipped: Chrome extension is handling it")
@@ -116,6 +126,7 @@ final class SyncService {
 
         let chromeDocument: ChromeDocument?
         let chromeSnapshot: SideSnapshot
+        var delegatedChrome = false
         switch chromeSource {
         case .file:
             do {
@@ -131,30 +142,54 @@ final class SyncService {
             chromeDocument = nil
             chromeSnapshot = snapshot
             out.extensionConnected = true
+            delegatedChrome = true
+        }
+
+        let braveDocument: ChromeDocument?
+        let braveSnapshot: SideSnapshot?
+        if FileManager.default.fileExists(atPath: Paths.brave.path) {
+            do {
+                let document = try ChromeDocument.read(at: Paths.brave, side: .brave)
+                braveDocument = document
+                braveSnapshot = document.snapshot
+            } catch {
+                out.error = "Brave bookmarks can't be read: \(error.localizedDescription)"
+                Log.shared.write("[sync] \(reason) failed: \(error.localizedDescription)")
+                return out
+            }
+        } else {
+            braveDocument = nil
+            braveSnapshot = nil
+            state.initializedSides?.remove(.brave)
         }
 
         out.safariCount = safariDocument.snapshot.count
         out.chromeCount = chromeSnapshot.count
+        out.braveCount = braveSnapshot?.count ?? 0
 
-        let merge = mergeBookmarks(last: state.items,
-                                   safari: safariDocument.snapshot,
-                                   chrome: chromeSnapshot)
+        var snapshots = [safariDocument.snapshot, chromeSnapshot]
+        if let braveSnapshot = braveSnapshot { snapshots.append(braveSnapshot) }
+        let includedSides = Set(snapshots.map(\.side))
+        let newSides = includedSides.subtracting(state.initializedSides ?? [])
+        let merge = mergeBookmarks(last: state.items, snapshots: snapshots, newSides: newSides)
         out.conflicts = merge.conflicts.count
 
         var writable: Set<Side> = []
         if !Self.isRunning(.safari) { writable.insert(.safari) }
-
-        var delegatedChrome = false
         switch chromeSource {
         case .file:
-            if !Self.isRunning(.chrome) { writable.insert(.chrome) }
+            // With Chrome Sync on, a direct file write while Chrome is closed can
+            // be reverted when Chrome merges its cloud state. Leave the change
+            // pending so the extension applies it through chrome.bookmarks instead.
+            if !Self.isRunning(.chrome), !out.chromeSyncActive { writable.insert(.chrome) }
         case .extensionHost:
             writable.insert(.chrome)
-            delegatedChrome = true
         }
+        if includedSides.contains(.brave), !Self.isRunning(.brave) { writable.insert(.brave) }
 
+        let snapshotsBySide = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.side, $0) })
         for mutation in merge.mutations {
-            let snapshot = mutation.side == .safari ? safariDocument.snapshot : chromeSnapshot
+            guard let snapshot = snapshotsBySide[mutation.side] else { continue }
             let existed = snapshot.bookmarks[mutation.key] != nil
             switch mutation.action {
             case .put:
@@ -164,7 +199,7 @@ final class SyncService {
             }
         }
 
-        for side in Side.allCases where !writable.contains(side) {
+        for side in Side.allCases where includedSides.contains(side) && !writable.contains(side) {
             let keys = Set(merge.mutations.filter { $0.side == side }.map(\.key))
             if !keys.isEmpty { out.pending[side] = keys.count }
         }
@@ -200,34 +235,46 @@ final class SyncService {
             case .chrome:
                 chromeDocument?.apply(mutations.map(\.action))
                 modified.insert(.chrome)
+            case .brave:
+                braveDocument?.apply(mutations.map(\.action))
+                modified.insert(.brave)
             }
         }
 
         var written: Set<Side> = []
+        var failedWrites: Set<Side> = []
         for side in modified {
             do {
                 switch side {
                 case .safari: try safariDocument.write()
                 case .chrome: try chromeDocument?.write()
+                case .brave: try braveDocument?.write()
                 }
                 written.insert(side)
             } catch {
+                failedWrites.insert(side)
                 out.error = "Couldn't write \(side.displayName) bookmarks: \(error.localizedDescription)"
                 Log.shared.write("[sync] write \(side.rawValue) failed: \(error.localizedDescription)")
             }
         }
 
         let changed = advanceState(&state.items, merge: merge, written: written)
+        for side in newSides where includedSides.contains(side) {
+            guard out.pending[side] == nil, !failedWrites.contains(side) else { continue }
+            if side == .chrome && delegatedChrome { continue }
+            state.initializedSides?.insert(side)
+        }
 
         out.safariCount = safariDocument.snapshot.count
         out.chromeCount = chromeDocument?.snapshot.count ?? chromeSnapshot.count
+        out.braveCount = braveDocument?.snapshot.count ?? braveSnapshot?.count ?? 0
 
         state.lastSync = Date()
         if changed { state.lastChange = Date() }
         stateStore.save(state)
 
         if delegatedChrome {
-            pendingConfirmation = (merge, written)
+            pendingConfirmation = (merge, written, newSides)
         }
 
         let pendingText = out.pending
@@ -235,10 +282,11 @@ final class SyncService {
             .sorted()
             .joined(separator: " ")
         Log.shared.write(String(
-            format: "[sync] %@ safari=%d chrome=%d +%d -%d ~%d conflicts=%d pending=[%@] delegated=%d %.2fs%@",
+            format: "[sync] %@ safari=%d chrome=%d brave=%d +%d -%d ~%d conflicts=%d pending=[%@] delegated=%d %.2fs%@",
             reason,
             out.safariCount,
             out.chromeCount,
+            out.braveCount,
             out.added,
             out.removed,
             out.updated,
@@ -282,7 +330,9 @@ final class SyncService {
             safariCount: outcome.safariCount,
             chromeCount: outcome.chromeCount,
             pendingSafari: outcome.pending[.safari] ?? 0,
-            error: outcome.error
+            error: outcome.error,
+            braveCount: outcome.braveCount,
+            pendingBrave: outcome.pending[.brave]
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

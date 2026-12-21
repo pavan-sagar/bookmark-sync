@@ -26,6 +26,8 @@ struct ExtensionStatus: Codable {
     var chromeCount: Int
     var pendingSafari: Int
     var error: String?
+    var braveCount: Int?
+    var pendingBrave: Int?
 }
 
 /// Parses the tree returned by `chrome.bookmarks.getTree()` into the same shape

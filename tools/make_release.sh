@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 NAME="BookmarkSync $VERSION"
 OUT="release"
 STAGE="$OUT/$NAME"

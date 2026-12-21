@@ -1,6 +1,7 @@
 import AppKit
 
-if CommandLine.arguments.contains("--native-host") {
+if CommandLine.arguments.contains("--native-host")
+    || CommandLine.arguments.contains(where: { $0.hasPrefix("chrome-extension://") }) {
     NativeHost.run()
 }
 

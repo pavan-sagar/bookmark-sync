@@ -139,7 +139,7 @@ final class DetailsWindowController: NSWindowController {
 
         guard let outcome = outcome else {
             statusLabel.stringValue = "Starting…"
-            detailLabel.stringValue = "Checking both browsers for the first time."
+            detailLabel.stringValue = "Checking your browsers for the first time."
             countsLabel.stringValue = ""
             pendingLabel.stringValue = ""
             lastLabel.stringValue = ""
@@ -156,18 +156,27 @@ final class DetailsWindowController: NSWindowController {
         } else if let error = outcome.error {
             statusLabel.stringValue = "Needs attention"
             detailLabel.stringValue = error
-        } else if let side = outcome.pendingSide {
-            statusLabel.stringValue = "Waiting for \(side.displayName)"
-            detailLabel.stringValue = "\(side.displayName) is open, so its bookmark file can't be changed safely. The waiting changes are applied as soon as it quits."
+        } else if outcome.hasPending {
+            let names = outcome.pendingSides.map(\.displayName).joined(separator: ", ")
+            if outcome.pendingSides == [.chrome], outcome.chromeSyncActive {
+                statusLabel.stringValue = "Open Chrome to sync"
+                detailLabel.stringValue = "Chrome Sync is on. Open Chrome so the BookmarkSync extension can apply the waiting changes through Chrome's bookmarks API."
+            } else {
+                statusLabel.stringValue = "Waiting for \(names)"
+                detailLabel.stringValue = "\(names) \(outcome.pendingSides.count == 1 ? "is" : "are") open, so bookmark files can't be changed safely. Waiting changes are applied as soon as \(outcome.pendingSides.count == 1 ? "it quits" : "they quit")."
+            }
         } else {
             statusLabel.stringValue = "In sync"
-            detailLabel.stringValue = "Safari and Chrome have the same bookmarks."
+            detailLabel.stringValue = "Safari, Chrome and Brave have the same bookmarks."
         }
 
-        countsLabel.stringValue = "Safari \(outcome.safariCount) bookmarks   ·   Chrome \(outcome.chromeCount) bookmarks"
+        countsLabel.stringValue = "Safari \(outcome.safariCount)   ·   Chrome \(outcome.chromeCount)   ·   Brave \(outcome.braveCount)"
 
-        if let side = outcome.pendingSide, let count = outcome.pending[side] {
-            pendingLabel.stringValue = "\(count) change\(count == 1 ? "" : "s") waiting for \(side.displayName)"
+        if outcome.hasPending {
+            pendingLabel.stringValue = outcome.pendingSides.map { side in
+                let count = outcome.pending[side] ?? 0
+                return "\(count) change\(count == 1 ? "" : "s") waiting for \(side.displayName)"
+            }.joined(separator: "   ·   ")
         } else {
             pendingLabel.stringValue = ""
         }

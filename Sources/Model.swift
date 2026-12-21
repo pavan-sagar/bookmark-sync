@@ -3,9 +3,23 @@ import Foundation
 enum Side: String, Codable, CaseIterable {
     case safari
     case chrome
+    case brave
 
-    var displayName: String { self == .safari ? "Safari" : "Chrome" }
-    var bundleID: String { self == .safari ? "com.apple.Safari" : "com.google.Chrome" }
+    var displayName: String {
+        switch self {
+        case .safari: return "Safari"
+        case .chrome: return "Chrome"
+        case .brave: return "Brave"
+        }
+    }
+
+    var bundleID: String {
+        switch self {
+        case .safari: return "com.apple.Safari"
+        case .chrome: return "com.google.Chrome"
+        case .brave: return "com.brave.Browser"
+        }
+    }
 }
 
 enum Root: String, Codable {
@@ -26,7 +40,7 @@ struct Bookmark: Equatable {
     var displayPath: String { ([root.displayName] + folders).joined(separator: " / ") }
 }
 
-struct StateItem: Codable, Equatable {
+struct StateItem: Codable, Hashable {
     var title: String
     var root: Root
     var folders: [String]
@@ -44,6 +58,7 @@ struct SideSnapshot {
 struct State: Codable {
     var version: Int = 1
     var items: [String: StateItem] = [:]
+    var initializedSides: Set<Side>?
     var lastSync: Date?
     var lastChange: Date?
 }
@@ -90,6 +105,7 @@ enum Paths {
     static let extensionStatus = support.appendingPathComponent("extension-status.json")
     static let safari = home.appendingPathComponent("Library/Safari/Bookmarks.plist")
     static let chrome = home.appendingPathComponent("Library/Application Support/Google/Chrome/Default/Bookmarks")
+    static let brave = home.appendingPathComponent("Library/Application Support/BraveSoftware/Brave-Browser/Default/Bookmarks")
 
     static func ensureDirectories() {
         let fm = FileManager.default

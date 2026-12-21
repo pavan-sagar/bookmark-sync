@@ -19,91 +19,91 @@ struct MergeResult {
     var collapsed: Int = 0
 }
 
-/// Three-way merge between the last synced state and the two current snapshots.
+/// Three-way merge between the last synced state and every browser snapshot.
 ///
 /// - A bookmark present on one side only and not in `last` is new: copy it.
-/// - A bookmark in `last` but gone from one side was deleted there: delete it
-///   on the other side.
-/// - A bookmark present on both sides but different from `last` was edited:
-///   take the edit. If both sides changed, the more recently written file wins.
+/// - A bookmark in `last` but gone from an already-synced side was deleted
+///   there: delete it on the other sides.
+/// - A bookmark present on several sides but different from `last` was edited:
+///   take the edit. If several sides changed differently, the newest file wins.
+/// - A newly added browser (in `newSides`) starts as a union: its missing
+///   bookmarks are copied in rather than treated as deletions. Existing synced
+///   values win over stale copies in the new browser.
 func mergeBookmarks(last: [String: StateItem],
-                    safari: SideSnapshot,
-                    chrome: SideSnapshot) -> MergeResult {
+                    snapshots: [SideSnapshot],
+                    newSides: Set<Side> = []) -> MergeResult {
     var result = MergeResult()
-    result.collapsed = safari.duplicates + chrome.duplicates
+    result.collapsed = snapshots.reduce(0) { $0 + $1.duplicates }
 
-    let keys = Set(last.keys).union(safari.bookmarks.keys).union(chrome.bookmarks.keys)
+    let bySide = Dictionary(uniqueKeysWithValues: snapshots.map { ($0.side, $0) })
+    let sides = snapshots.map(\.side)
+    let oldSides = sides.filter { !newSides.contains($0) }
+    let newSideList = sides.filter { newSides.contains($0) }
+
+    let keys = Set(last.keys).union(snapshots.flatMap { $0.bookmarks.keys })
     for key in keys.sorted() {
         let previous = last[key]
-        let safariBookmark = safari.bookmarks[key]
-        let chromeBookmark = chrome.bookmarks[key]
 
         if previous == nil {
-            if let bs = safariBookmark, let bc = chromeBookmark {
-                if bs.stateItem == bc.stateItem {
-                    result.desired[key] = bs
-                } else {
-                    let winner = newerBookmark(bs, bc, safari.mtime, chrome.mtime)
-                    result.desired[key] = winner
-                    result.conflicts.append(key)
-                    if winner.stateItem == bs.stateItem {
-                        result.mutations.append(PlannedMutation(side: .chrome, key: key, action: .put(winner)))
-                    } else {
-                        result.mutations.append(PlannedMutation(side: .safari, key: key, action: .put(winner)))
-                    }
-                }
-            } else if let bs = safariBookmark {
-                result.desired[key] = bs
-                result.mutations.append(PlannedMutation(side: .chrome, key: key, action: .put(bs)))
-            } else if let bc = chromeBookmark {
-                result.desired[key] = bc
-                result.mutations.append(PlannedMutation(side: .safari, key: key, action: .put(bc)))
+            let present = sides.compactMap { side in
+                bySide[side]?.bookmarks[key].map { (side: side, bookmark: $0) }
             }
-            continue
-        }
+            guard !present.isEmpty else { continue }
 
-        if safariBookmark == nil && chromeBookmark == nil {
-            result.absent.insert(key)
-            continue
-        }
-
-        if let bs = safariBookmark, chromeBookmark == nil {
-            result.absent.insert(key)
-            result.mutations.append(PlannedMutation(side: .safari, key: key, action: .remove(url: bs.url)))
-            continue
-        }
-
-        if safariBookmark == nil, let bc = chromeBookmark {
-            result.absent.insert(key)
-            result.mutations.append(PlannedMutation(side: .chrome, key: key, action: .remove(url: bc.url)))
-            continue
-        }
-
-        guard let bs = safariBookmark, let bc = chromeBookmark, let old = previous else { continue }
-
-        if bs.stateItem == bc.stateItem {
-            result.desired[key] = bs
-            continue
-        }
-
-        let safariChanged = bs.stateItem != old
-        let chromeChanged = bc.stateItem != old
-
-        if safariChanged && !chromeChanged {
-            result.desired[key] = bs
-            result.mutations.append(PlannedMutation(side: .chrome, key: key, action: .put(bs)))
-        } else if chromeChanged && !safariChanged {
-            result.desired[key] = bc
-            result.mutations.append(PlannedMutation(side: .safari, key: key, action: .put(bc)))
-        } else {
-            let winner = newerBookmark(bs, bc, safari.mtime, chrome.mtime)
-            result.desired[key] = winner
-            result.conflicts.append(key)
-            if winner.stateItem == bs.stateItem {
-                result.mutations.append(PlannedMutation(side: .chrome, key: key, action: .put(winner)))
+            let winner: Bookmark
+            if Set(present.map { $0.bookmark.stateItem }).count == 1 {
+                winner = present[0].bookmark
             } else {
-                result.mutations.append(PlannedMutation(side: .safari, key: key, action: .put(winner)))
+                winner = newestBookmark(present, snapshots: bySide)
+                result.conflicts.append(key)
             }
+            result.desired[key] = winner
+            for side in sides where bySide[side]?.bookmarks[key]?.stateItem != winner.stateItem {
+                result.mutations.append(PlannedMutation(side: side, key: key, action: .put(winner)))
+            }
+            continue
+        }
+
+        let oldPresent = oldSides.compactMap { side in
+            bySide[side]?.bookmarks[key].map { (side: side, bookmark: $0) }
+        }
+        if oldSides.contains(where: { bySide[$0]?.bookmarks[key] == nil }) {
+            result.absent.insert(key)
+            for side in sides {
+                if let bookmark = bySide[side]?.bookmarks[key] {
+                    result.mutations.append(PlannedMutation(side: side, key: key, action: .remove(url: bookmark.url)))
+                }
+            }
+            continue
+        }
+
+        guard let fallback = oldPresent.first else { continue }
+
+        let base: Bookmark
+        if oldPresent.allSatisfy({ $0.bookmark.stateItem == previous }) {
+            base = fallback.bookmark
+        } else {
+            let changed = oldPresent.filter { $0.bookmark.stateItem != previous }
+            if Set(changed.map { $0.bookmark.stateItem }).count <= 1 {
+                base = changed[0].bookmark
+            } else {
+                base = newestBookmark(changed, snapshots: bySide)
+                result.conflicts.append(key)
+            }
+        }
+        result.desired[key] = base
+
+        for (side, bookmark) in oldPresent where bookmark.stateItem != base.stateItem {
+            result.mutations.append(PlannedMutation(side: side, key: key, action: .put(base)))
+        }
+
+        for side in newSideList {
+            let current = bySide[side]?.bookmarks[key]
+            guard current?.stateItem != base.stateItem else { continue }
+            if let current = current, current.stateItem != previous {
+                result.conflicts.append(key)
+            }
+            result.mutations.append(PlannedMutation(side: side, key: key, action: .put(base)))
         }
     }
 
@@ -114,6 +114,17 @@ func newerBookmark(_ a: Bookmark, _ b: Bookmark, _ aTime: Date?, _ bTime: Date?)
     let aDate = aTime ?? .distantPast
     let bDate = bTime ?? .distantPast
     return bDate > aDate ? b : a
+}
+
+func newestBookmark(_ candidates: [(side: Side, bookmark: Bookmark)],
+                    snapshots: [Side: SideSnapshot]) -> Bookmark {
+    var winner = candidates[0]
+    for candidate in candidates.dropFirst() {
+        let winnerTime = snapshots[winner.side]?.mtime ?? .distantPast
+        let candidateTime = snapshots[candidate.side]?.mtime ?? .distantPast
+        if candidateTime > winnerTime { winner = candidate }
+    }
+    return winner.bookmark
 }
 
 /// Advance the synced snapshot only for bookmarks whose changes reached every

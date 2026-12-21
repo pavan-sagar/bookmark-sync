@@ -3,16 +3,18 @@ import Foundation
 final class ChromeDocument {
     private var root: NSMutableDictionary
     private let url: URL
+    private let side: Side
     private var dirty = false
     private(set) var snapshot: SideSnapshot
 
-    private init(root: NSMutableDictionary, url: URL, snapshot: SideSnapshot) {
+    private init(root: NSMutableDictionary, url: URL, side: Side, snapshot: SideSnapshot) {
         self.root = root
         self.url = url
+        self.side = side
         self.snapshot = snapshot
     }
 
-    static func read(at url: URL) throws -> ChromeDocument {
+    static func read(at url: URL, side: Side = .chrome) throws -> ChromeDocument {
         let data: Data
         do {
             data = try Data(contentsOf: url)
@@ -24,10 +26,10 @@ final class ChromeDocument {
         do {
             object = try JSONSerialization.jsonObject(with: data, options: [])
         } catch {
-            throw SyncError.malformed("Chrome bookmarks file is not valid JSON")
+            throw SyncError.malformed("\(side.displayName) bookmarks file is not valid JSON")
         }
         guard let dictionary = object as? [String: Any] else {
-            throw SyncError.malformed("Unexpected Chrome bookmarks format")
+            throw SyncError.malformed("Unexpected \(side.displayName) bookmarks format")
         }
 
         let mutable = deepMutable(dictionary) as! NSMutableDictionary
@@ -35,8 +37,8 @@ final class ChromeDocument {
         if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) {
             mtime = attributes[.modificationDate] as? Date
         }
-        let snapshot = buildSnapshot(root: mutable, mtime: mtime)
-        return ChromeDocument(root: mutable, url: url, snapshot: snapshot)
+        let snapshot = buildSnapshot(root: mutable, mtime: mtime, side: side)
+        return ChromeDocument(root: mutable, url: url, side: side, snapshot: snapshot)
     }
 
     func apply(_ actions: [Action]) {
@@ -54,7 +56,7 @@ final class ChromeDocument {
             }
         }
         if dirty {
-            snapshot = Self.buildSnapshot(root: root, mtime: snapshot.mtime)
+            snapshot = Self.buildSnapshot(root: root, mtime: snapshot.mtime, side: side)
         }
     }
 
@@ -65,18 +67,19 @@ final class ChromeDocument {
             root["checksum_sha256"] = ChromeChecksum.sha256(root)
         }
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-        try AtomicFile.backup(url, prefix: "chrome")
+        try AtomicFile.backup(url, prefix: side.rawValue)
         try AtomicFile.write(data, to: url, mode: 0o600)
         dirty = false
     }
 
     // MARK: - Reading
 
-    static func buildSnapshot(root: NSMutableDictionary, mtime: Date?) -> SideSnapshot {        var bookmarks: [String: Bookmark] = [:]
+    static func buildSnapshot(root: NSMutableDictionary, mtime: Date?, side: Side = .chrome) -> SideSnapshot {
+        var bookmarks: [String: Bookmark] = [:]
         var duplicates = 0
 
         guard let roots = root["roots"] as? NSMutableDictionary else {
-            return SideSnapshot(side: .chrome, bookmarks: [:], duplicates: 0, mtime: mtime)
+            return SideSnapshot(side: side, bookmarks: [:], duplicates: 0, mtime: mtime)
         }
 
         let mapping: [(String, Root)] = [("bookmark_bar", .bar), ("other", .menu)]
@@ -86,7 +89,7 @@ final class ChromeDocument {
             walk(children, root: kind, folders: [], into: &bookmarks, duplicates: &duplicates)
         }
 
-        return SideSnapshot(side: .chrome, bookmarks: bookmarks, duplicates: duplicates, mtime: mtime)
+        return SideSnapshot(side: side, bookmarks: bookmarks, duplicates: duplicates, mtime: mtime)
     }
 
     private static func walk(_ array: NSMutableArray, root: Root, folders: [String],

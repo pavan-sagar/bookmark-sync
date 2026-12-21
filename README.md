@@ -1,10 +1,18 @@
 # BookmarkSync
 
-**BookmarkSync keeps Safari and Chrome bookmarks in sync — both ways — on macOS.**
-Add a bookmark in either browser and it appears in the other. Delete it and it
-disappears from both. Folders, titles, and moves follow too.
+## What's new in v1.1.0
 
-<img width="410" height="375" alt="image" src="https://github.com/user-attachments/assets/97c7c6a6-87f8-48bd-9b66-acea0772c2a0" />
+- **Brave support** — three-way bookmark sync between Safari, Chrome, and Brave.
+- **Safe Brave onboarding** — existing bookmarks are merged into Brave without deleting anything from Safari or Chrome.
+- **Chrome Sync fix** — when Google Sync is on, Chrome changes now wait and go through the extension's bookmarks API instead of direct file writes that Chrome could revert.
+- **Chrome extension fix** — native-host launches from Chrome are now recognized, so extension sync works reliably.
+- **UI updates** — Brave counts, multi-browser pending status, and "Open Chrome to apply" prompts.
+
+**BookmarkSync keeps Safari, Chrome, and Brave bookmarks in sync — three ways — on macOS.**
+Add a bookmark in any browser and it appears in the others. Delete it and it
+disappears from all of them. Folders, titles, and moves follow too.
+
+![BookmarkSync status window](docs/screenshot-synced.png)
 
 ## Why this app is needed
 
@@ -24,7 +32,7 @@ bookmarks API so Google Sync stays consistent, including deletions.
 
 ## What it does
 
-- **Two-way sync** — Safari ↔ Chrome, including additions, edits, moves, and deletions.
+- **Three-way sync** — Safari ↔ Chrome ↔ Brave, including additions, edits, moves, and deletions. Brave is picked up automatically if it is installed.
 - **Folder structure** — folders are recreated on the other side.
 - **Runs at login** and checks in the background (every 30 minutes, plus when a
   browser quits or the Mac wakes). With the extension connected it syncs about
@@ -35,6 +43,11 @@ bookmarks API so Google Sync stays consistent, including deletions.
   recent activity.
 - **No account, no cloud** — everything happens locally on your Mac.
 
+## Screenshots
+
+| In sync | Browser open |
+| --- | --- |
+| ![In sync](docs/screenshot-synced.png) | ![Waiting for Chrome](docs/screenshot-waiting.png) |
 
 ## Install
 
@@ -113,7 +126,7 @@ manifest always matches.
 
 ## Backups and logs
 
-- Backups (last 20 per browser):
+- Backups (last 20 per browser, including Brave):
   `~/Library/Application Support/BookmarkSync/backups/`
 - Log:
   `~/Library/Logs/BookmarkSync/sync.log`
@@ -128,11 +141,11 @@ then reopen the browser.
 ```
 Safari bookmarks.plist  ⇄  BookmarkSync.app  ⇄  chrome.bookmarks API
                                    ⇅
-                          Chrome Bookmarks file
+                     Chrome Bookmarks file  ⇄  Brave Bookmarks file
 ```
 
-- The app reads Safari's binary plist and Chrome's JSON, and runs a three-way
-  merge against the last synced snapshot (`state.json`).
+- The app reads Safari's binary plist plus Chrome's and Brave's JSON, and runs a
+  three-way merge against the last synced snapshot (`state.json`).
 - Writes go through a temporary file and an atomic replace, after a backup.
 - A browser that is open is never written to directly — its in-memory copy would
   overwrite the file.
@@ -155,10 +168,11 @@ The app is a single Swift binary with no third-party dependencies.
 
 ## Limitations
 
-- One Mac and the `Default` Chrome profile.
+- One Mac and the `Default` Chrome and Brave profiles.
+- Brave syncs through its bookmark file (no extension bridge yet): quit Brave to apply changes, and turn off Brave Sync for bookmarks if deletions made elsewhere get restored.
 - Safari's Reading List and Chrome's mobile bookmarks are left alone.
 - The same URL saved twice is treated as one bookmark; duplicates are collapsed.
-- If a bookmark changes in both browsers between checks, the more recently
+- If a bookmark changes in several browsers between checks, the more recently
   written file wins; the Details window reports the conflict.
 - The app is ad-hoc signed, not notarized, so macOS asks for confirmation on
   first launch.

@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         center.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
                            object: nil, queue: .main) { [weak self] note in
             guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-                  app.bundleIdentifier == Side.safari.bundleID || app.bundleIdentifier == Side.chrome.bundleID else { return }
+                  Side.allCases.contains(where: { $0.bundleID == app.bundleIdentifier }) else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 self?.sync(reason: "\(app.localizedName ?? "Browser") quit")
             }
@@ -147,7 +147,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let outcome = outcome else { return "BookmarkSync" }
         if outcome.needsPermission { return "BookmarkSync — Safari access needed" }
         if let error = outcome.error { return "BookmarkSync — \(error)" }
-        if let side = outcome.pendingSide { return "BookmarkSync — waiting for \(side.displayName) to close" }
+        if outcome.hasPending {
+            if outcome.pendingSides == [.chrome], outcome.chromeSyncActive {
+                return "BookmarkSync — open Chrome to apply pending changes"
+            }
+            return "BookmarkSync — waiting for \(pendingNames(outcome)) to close"
+        }
         return "BookmarkSync — in sync \(relativeTime(outcome.at))"
     }
 
@@ -166,10 +171,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if let outcome = outcome {
             menu.addItem(info("Last sync: \(relativeTime(outcome.at))"))
-            menu.addItem(info("Safari \(outcome.safariCount)  ·  Chrome \(outcome.chromeCount)"))
+            menu.addItem(info("Safari \(outcome.safariCount)  ·  Chrome \(outcome.chromeCount)  ·  Brave \(outcome.braveCount)"))
 
-            if let side = outcome.pendingSide, let count = outcome.pending[side] {
-                menu.addItem(info("Waiting for \(side.displayName) to close — \(count) change\(count == 1 ? "" : "s")"))
+            for side in outcome.pendingSides {
+                let count = outcome.pending[side] ?? 0
+                let changes = "\(count) change\(count == 1 ? "" : "s")"
+                if side == .chrome && outcome.chromeSyncActive {
+                    menu.addItem(info("Open Chrome to apply \(changes) through the extension"))
+                } else {
+                    menu.addItem(info("Waiting for \(side.displayName) to close — \(changes)"))
+                }
             }
             if outcome.needsPermission {
                 menu.addItem(info("Safari bookmarks need Full Disk Access"))
@@ -219,8 +230,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let outcome = outcome else { return "Starting…" }
         if outcome.needsPermission { return "Safari access needed" }
         if outcome.error != nil { return "Sync problem" }
-        if let side = outcome.pendingSide { return "Waiting for \(side.displayName)" }
+        if outcome.hasPending {
+            if outcome.pendingSides == [.chrome], outcome.chromeSyncActive {
+                return "Open Chrome to sync"
+            }
+            return "Waiting for \(pendingNames(outcome))"
+        }
         return "Bookmarks in sync"
+    }
+
+    private func pendingNames(_ outcome: SyncOutcome) -> String {
+        outcome.pendingSides.map(\.displayName).joined(separator: ", ")
     }
 
     private func action(_ title: String, _ selector: Selector, key: String = "") -> NSMenuItem {

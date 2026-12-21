@@ -27,6 +27,10 @@ func bookmark(_ url: String, _ title: String, _ root: Root = .bar, _ folders: [S
     Bookmark(url: url, title: title, root: root, folders: folders)
 }
 
+func mergeBookmarks(last: [String: StateItem], safari: SideSnapshot, chrome: SideSnapshot) -> MergeResult {
+    mergeBookmarks(last: last, snapshots: [safari, chrome])
+}
+
 // Integration helper: apply two bookmarks to a scratch Chrome profile.
 if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--apply-demo" {
     let file = URL(fileURLWithPath: CommandLine.arguments[2])
@@ -367,6 +371,80 @@ do {
     expect(reread.snapshot.count == 3, "Chrome round-trip keeps all three bookmarks")
     expect(reread.snapshot.bookmarks[normalizeURL("https://d.example")]?.folders == ["Dev", "Deep"],
            "Chrome round-trip keeps nested folders")
+}
+
+// MARK: - Three-way merge with Brave
+
+do {
+    let result = mergeBookmarks(
+        last: [:],
+        snapshots: [snapshot(.safari, [a]), snapshot(.chrome, [a]), snapshot(.brave, [b])]
+    )
+    expect(result.mutations.contains { $0.side == .safari && $0.key == b.key }
+           && result.mutations.contains { $0.side == .chrome && $0.key == b.key },
+           "a new Brave bookmark copies to Safari and Chrome")
+}
+
+do {
+    let result = mergeBookmarks(
+        last: [a.key: oldA],
+        snapshots: [snapshot(.safari, []), snapshot(.chrome, [a]), snapshot(.brave, [a])]
+    )
+    expect(result.absent.contains(a.key), "deletion on Safari is recorded with Brave")
+    expect(result.mutations.contains { $0.side == .chrome && $0.key == a.key }
+           && result.mutations.contains { $0.side == .brave && $0.key == a.key },
+           "deletion on Safari removes it from Chrome and Brave")
+}
+
+do {
+    let result = mergeBookmarks(
+        last: [a.key: oldA],
+        snapshots: [snapshot(.safari, [a]), snapshot(.chrome, [a]), snapshot(.brave, [])],
+        newSides: [.brave]
+    )
+    expect(!result.mutations.contains { $0.side == .safari || $0.side == .chrome },
+           "onboarding Brave never deletes bookmarks from the other browsers")
+    expect(result.mutations.contains { $0.side == .brave && $0.key == a.key },
+           "onboarding Brave copies existing bookmarks into it")
+    expect(result.desired[a.key] != nil, "onboarding Brave keeps existing synced bookmarks")
+}
+
+do {
+    let stale = bookmark("https://a.example", "Brave old copy")
+    let result = mergeBookmarks(
+        last: [a.key: oldA],
+        snapshots: [snapshot(.safari, [a]), snapshot(.chrome, [a]), snapshot(.brave, [stale])],
+        newSides: [.brave]
+    )
+    expect(result.mutations.count == 1 && result.mutations[0].side == .brave,
+           "onboarding Brave overwrites its differing copy with the synced version")
+    expect(result.conflicts.contains(a.key), "onboarding Brave reports the differing copy as a conflict")
+    expect(result.desired[a.key]?.title == "A", "onboarding Brave keeps the synced title")
+}
+
+do {
+    let result = mergeBookmarks(
+        last: [a.key: oldA],
+        snapshots: [snapshot(.safari, [a]), snapshot(.chrome, [a]), snapshot(.brave, [])]
+    )
+    expect(result.mutations.contains { $0.side == .safari && $0.key == a.key }
+           && result.mutations.contains { $0.side == .chrome && $0.key == a.key },
+           "after onboarding, deletion on Brave removes it from Safari and Chrome")
+}
+
+do {
+    let result = mergeBookmarks(
+        last: [a.key: oldA],
+        snapshots: [
+            snapshot(.safari, [bookmark("https://a.example", "Safari")], mtime: Date(timeIntervalSince1970: 300)),
+            snapshot(.chrome, [bookmark("https://a.example", "Chrome")], mtime: Date(timeIntervalSince1970: 200)),
+            snapshot(.brave, [bookmark("https://a.example", "Brave")], mtime: Date(timeIntervalSince1970: 100))
+        ]
+    )
+    expect(result.desired[a.key]?.title == "Safari", "three-way conflict: newest file wins")
+    expect(result.mutations.contains { $0.side == .chrome && $0.key == a.key }
+           && result.mutations.contains { $0.side == .brave && $0.key == a.key },
+           "three-way conflict: the winner is written to the other two browsers")
 }
 
 // MARK: - Result
